@@ -88,4 +88,52 @@ class UpdateVersionMismatchTest {
         assertEquals("7.5.0", Orbit.versionsOf(entry(true), listOf(only) + helperReleases).first().version)
     }
     // endregion
+
+    // region #403 follow-up: Keyguard tags its releases by date (r20261231), while the app reports 4.1.0
+    private fun dated(tag: String, title: String, date: String, vararg files: String) =
+        CatalogProcessor.Release(tag, title, false, date, files.map { Triple(it, "https://example.com/$tag/$it", 1L) })
+    private fun keyguardRelease(v: String, day: String, date: String) =
+        dated("r$day", "Release v$v-$day", date, "androidApp-none-release.apk", "Keyguard-Mobile-$v.apk", "Keyguard-Watch-$v.apk")
+    private val keyguardReleases = listOf(keyguardRelease("4.1.0", "20261231", "2026-12-31"), keyguardRelease("4.0.0", "20261228", "2026-12-28"), keyguardRelease("3.9.0", "20261123.1", "2026-11-23"))
+    private val keyguard = OrbitApp("orbit:keyguard", "https://github.com/AChep/keyguard-app", packageName = "com.artemchep.keyguard")
+    private fun item(o: OrbitApp, rel: List<CatalogProcessor.Release>) = o.copy(versions = Orbit.versionsOf(o, rel)).toItem()
+
+    @Test fun aReleaseTaggedByDateTakesItsVersionFromTheFile() {
+        val app = item(keyguard, keyguardReleases)
+        assertEquals(listOf("4.1.0", "4.0.0", "3.9.0"), app.availableVersions.map { it.version })
+        assertFalse(hasAvailableUpdate(app, "4.1.0", installedVersionCode = 130240244))
+        assertTrue(hasAvailableUpdate(app, "4.0.0", installedVersionCode = 130240000))
+    }
+
+    @Test fun withoutAVersionInTheFileTheTitleIsUsedWhenItRepeatsTheTag() {
+        val app = item(keyguard.copy(apkFilter = "androidApp-none"), keyguardReleases)
+        assertFalse(hasAvailableUpdate(app, "4.1.0", installedVersionCode = 130240244))
+        assertTrue(hasAvailableUpdate(app, "4.0.0", installedVersionCode = 130240000))
+        // A number that only happens to be in the title is not the version
+        val loose = listOf(dated("r20261231", "Fixes for Android 16.0", "2026-12-31", "app.apk"))
+        assertEquals("r20261231", item(keyguard, loose).latestVersion)
+    }
+
+    @Test fun aDateBehindAVersionEndingInZeroIsTheSameBuild() {
+        // The catalog reads Keyguard's version from the title "Release v4.1.0-20261231"
+        val catalog = app(release("4.1.0.20261231", "2026-12-31"), release("4.0.0.20261228", "2026-12-28"))
+        assertFalse(hasAvailableUpdate(catalog, "4.1.0"))
+        assertTrue(hasAvailableUpdate(catalog, "4.0.0"))
+        assertTrue(hasAvailableUpdate(app(release("4.1.0.5", "2026-12-31")), "4.1.0"))
+    }
+
+    @Test fun tagsStayWhenOnlySomeReleasesNameAVersion() {
+        // r20261228 would otherwise rank above 4.1.0 and be offered as the newest
+        val mixed = listOf(keyguardReleases[0], dated("r20261228", "Hotfix", "2026-12-28", "app.apk"))
+        assertEquals(listOf("r20261231", "r20261228"), Orbit.versionsOf(keyguard, mixed).map { it.version })
+    }
+
+    @Test fun nagramInOrbitReadsItsFullVersionToo() {
+        val rel = listOf(dated("1268", "13.4.6.1268", "2026-12-30", "Nagram-v13.4.6.1268-arm64-v8a.apk"), dated("1261", "13.2.2.1261", "2026-11-30", "Nagram-v13.2.2.1261-arm64-v8a.apk"))
+        val app = item(OrbitApp("orbit:nagram", "https://github.com/NextAlone/Nagram"), rel)
+        assertEquals("13.4.6.1268", app.latestVersion)
+        assertFalse(hasAvailableUpdate(app, "13.4.6", installedVersionCode = 1268))
+        assertTrue(hasAvailableUpdate(app, "13.2.2", installedVersionCode = 1261))
+    }
+    // endregion
 }

@@ -1473,26 +1473,48 @@ object Orbit {
         return listOf("nightly", "daily", "snapshot").any { it in t }
     }
 
+    /** A tag that only numbers the build or names its day: "r20261231", "r20261123.1", "1268", "build-412". */
+    private val NUMBER_TAG = Regex("""^(?:r|rev|v|build|release)?[-_.]?(\d{6,}\.\d+|\d{3,})$""", RegexOption.IGNORE_CASE)
+
+    /** The real versions of releases whose tag is just a number, by tag. Keyguard tags 4.1.0 as r20261231, and comparing that with the
+     *  4.1.0 on the phone offered the same update forever (#403). A file name is trusted first, then a title that repeats the tag's
+     *  number. One release without a version leaves every tag as it is, because the two kinds of numbers can't be sorted together. */
+    private fun versionsBehindNumberTags(files: List<Pair<CatalogProcessor.Release, List<Triple<String, String, Long?>>>>): Map<String, String> {
+        val named = HashMap<String, String>()
+        for ((r, apks) in files) {
+            val number = NUMBER_TAG.find(r.tag.trim())?.groupValues?.get(1) ?: continue
+            if (apks.isEmpty()) continue
+            named[r.tag] = apks.firstNotNullOfOrNull { CatalogProcessor.extractVersion(it.first) }
+                ?: CatalogProcessor.extractVersion(r.name)?.takeIf { it.endsWith(".$number") }
+                ?: return emptyMap()
+        }
+        return named
+    }
+
     /** Releases into versions: APK assets that pass the filter, pre-releases when asked on the entry or globally, version read from the tag. */
     fun versionsOf(o: OrbitApp, rel: List<CatalogProcessor.Release>, globalIncludePre: Boolean = false): List<VersionOption> {
         val allowPre = o.includePre || globalIncludePre
         val filter = o.apkFilter.takeIf { it.isNotBlank() }?.let { runCatching { Regex(it, RegexOption.IGNORE_CASE) }.getOrNull() }
         val vre = o.versionRegex.takeIf { it.isNotBlank() }?.let { runCatching { Regex(it) }.getOrNull() }
         val rFilter = o.releaseFilter.takeIf { it.isNotBlank() }?.let { runCatching { Regex(it, RegexOption.IGNORE_CASE) }.getOrNull() }
-        return CatalogProcessor.filterByPackage(rel, o.packageName).filter { r ->
+        val allowZip = releases(o)
+        val kept = CatalogProcessor.filterByPackage(rel, o.packageName).filter { r ->
             if (rFilter != null && !rFilter.containsMatchIn(r.name) && !rFilter.containsMatchIn(r.tag)) return@filter false
             if (o.verifyLatestTag && !allowPre) {
                 val stream = r.channel ?: CatalogProcessor.detectStream(CatalogProcessor.streamFile(r.assets), r.tag, r.prerelease, r.name)
                 if (stream != "Stable" || r.prerelease) return@filter false
             }
             allowPre || !r.prerelease || channelBuild(r)
-        }.mapNotNull { r ->
-            val allowZip = releases(o)
-            val rawApks = r.assets.filter { (n, u) -> assetFile(n, allowZip) || assetFile(u, allowZip) }
-            val apks = rawApks.filter { (n, _) -> filter == null || filter.containsMatchIn(n) }
+        }
+        fun installable(r: CatalogProcessor.Release) = r.assets.filter { (n, u) -> assetFile(n, allowZip) || assetFile(u, allowZip) }
+        fun matching(files: List<Triple<String, String, Long?>>) = files.filter { (n, _) -> filter == null || filter.containsMatchIn(n) }
+        val behindTags = versionsBehindNumberTags(kept.map { it to matching(installable(it)) })
+        return kept.mapNotNull { r ->
+            val rawApks = installable(r)
+            val apks = matching(rawApks)
             if (apks.isEmpty() && !o.trackOnly) return@mapNotNull null
             val fromTag = vre?.find(r.tag)?.let { m -> m.groupValues.getOrNull(1)?.ifEmpty { null } ?: m.value }
-            val ver = fromTag ?: CatalogProcessor.extractVersion(r.tag) ?: r.tag.removePrefix("v").ifBlank { null } ?: apks.firstOrNull()?.first?.let(CatalogProcessor::extractVersion) ?: r.date.substringBefore('T')
+            val ver = fromTag ?: behindTags[r.tag] ?: CatalogProcessor.extractVersion(r.tag) ?: r.tag.removePrefix("v").ifBlank { null } ?: apks.firstOrNull()?.first?.let(CatalogProcessor::extractVersion) ?: r.date.substringBefore('T')
             val variants = apks.map { (n, u, s) ->
                 val vDate = CatalogProcessor.maxIsoDate(r.date, r.assetDates[u] ?: r.assetDates[n])
                 AppVariant(CatalogProcessor.determineArch(n), u, s, n, date = vDate, id = r.assetIds[u] ?: r.assetIds[n])

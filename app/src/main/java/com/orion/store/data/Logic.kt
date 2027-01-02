@@ -269,7 +269,8 @@ private fun coresMatch(a: List<Long>, b: List<Long>): Boolean {
     val common = minOf(a.size, b.size)
     for (i in 0 until common) if (a[i] != b[i]) return false
     if (a.size == b.size) return true
-    val extra = (if (a.size > b.size) a else b).drop(common)
+    // Cores are stored without trailing zeros, so 4.1.0 is [4, 1] and 4.1.0-20261231 has its own zero before the stamp
+    val extra = (if (a.size > b.size) a else b).drop(common).dropWhile { it == 0L }
     return extra.all { it >= 100_000L }
 }
 
